@@ -1,4 +1,4 @@
-<!-- tapstr-ui-version: 1.22.29 -->
+<!-- tapstr-ui-version: 1.22.30 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1100,6 +1100,8 @@ body {
 .sh-field { display: flex; align-items: center; gap: 8px; background: var(--surface-2); border: 1px solid var(--line-2); border-radius: var(--r-md); padding: 0 14px; height: 52px; }
 .sh-field input { flex: 1; min-width: 0; border: none; background: none; font: inherit; font-size: 22px; font-weight: 600; color: var(--ink); outline: none; }
 .sh-field .unit { font-size: 14px; font-weight: 600; color: var(--ink-3); }
+/* Chrome draws the picker icon black whatever the theme: redraw it in ink. */
+.sh-field input::-webkit-calendar-picker-indicator { cursor: pointer; background: var(--ink-3); width: 20px; height: 20px; padding: 0; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Crect x='3' y='4' width='18' height='18' rx='2'/%3E%3Cpath d='M16 2v4M8 2v4M3 10h18'/%3E%3C/svg%3E") center / contain no-repeat; }
 
 .sh-stepper { display: flex; align-items: stretch; background: var(--surface-2); border: 1px solid var(--line-2); border-radius: var(--r-md); overflow: hidden; height: 56px; }
 .sh-stepper button { width: 56px; flex-shrink: 0; border: none; background: none; cursor: pointer; font-size: 26px; color: var(--ink-2); display: flex; align-items: center; justify-content: center; }
@@ -12145,6 +12147,7 @@ function openResetMenu(deviceId) {
     + '<div class="action-scope-list">'
     + _tile('Reset Network Settings', 'Clears Wi-Fi credentials', false, 'network')
     + _tile('Reset Temp Learning', 'Clears SmartTemp cooling profile', false, 'smarttemp')
+    + _tile('Clear Temp History', 'Removes readings from before a date you choose', false, 'temphistory')
     + _tile('Factory Reset', 'Erases all settings, history, and badges', true, 'factory')
     + '</div>';
 
@@ -12155,6 +12158,7 @@ function openResetMenu(deviceId) {
     tile.addEventListener('click', function() {
       const key = tile.dataset.reset;
       const isDanger = key === 'factory';
+      if (key === 'temphistory') { openClearTempHistory(); return; }
       // SmartTemp is master-only — never needs scope, always send to master
       if (key === 'smarttemp') {
         closeModal();
@@ -12229,7 +12233,89 @@ function _doResetConfirm(key, deviceId, scope) {
   }
 }
 
+// Clear temperature history from before a chosen time: bench readings from
+// before the tap was fitted to its fridge otherwise stretch the 7 and 14 day
+// charts for up to two weeks. Master-only, like the history itself.
+function openClearTempHistory() {
+  const pad = function(n) { return String(n).padStart(2, '0'); };
+  const local = function(d) {
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+      + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  };
+  const html = '<div class="sheet-title">Clear Temp History</div>'
+    + '<div class="sh-msg" style="margin:6px 0 14px;">Permanently removes fridge temperature readings from before this time. Useful if the tap was running before it went in the fridge.</div>'
+    + '<div class="sh-field-cap">Remove everything before</div>'
+    + '<div class="sh-field"><input id="cthWhen" type="datetime-local" aria-label="Remove everything before" max="' + local(new Date()) + '"></div>'
+    + '<div class="sheet-sub" id="cthNote" style="margin-top:10px;min-height:1.4em;"></div>'
+    + '<div class="sh-foot">'
+    + '<button class="sh-btn ghost" data-act="cancel">Cancel</button>'
+    + '<button class="sh-btn danger" data-act="confirm" disabled>Clear</button>'
+    + '</div>';
+  const body = _openComposedSheet('clearTempHistory', html);
+  if (!body) return;
+  const input = body.querySelector('#cthWhen');
+  const note = body.querySelector('#cthNote');
+  const btn = body.querySelector('[data-act="confirm"]');
+  let oldest = 0;
+  const epoch = function() {
+    const ms = new Date(input.value).getTime();
+    return isNaN(ms) ? 0 : Math.floor(ms / 1000);
+  };
+  const update = function() {
+    const t = epoch();
+    const future = t * 1000 > Date.now();
+    btn.disabled = !t || future || (oldest > 0 && t <= oldest);
+    btn.style.opacity = btn.disabled ? '0.45' : '';
+    if (future) note.textContent = 'Choose a time in the past.';
+    else if (oldest) note.textContent = (t && t <= oldest ? 'Nothing to clear. ' : '') + 'Readings start '
+      + new Date(oldest * 1000).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + '.';
+  };
+  input.addEventListener('input', update);
+  input.addEventListener('change', update);
+  update();
+  fetch('/api/temperature/history?range=6h').then(function(r) { return r.json(); }).then(function(d) {
+    oldest = d.collectingSince || 0;
+    update();
+  }).catch(function() {});
+  body.querySelector('[data-act="cancel"]').addEventListener('click', closeModal);
+  btn.addEventListener('click', function() {
+    const t = epoch();
+    closeModal();
+    _clearTempHistory(t);
+  });
+}
+
+async function _clearTempHistory(before) {
+  try {
+    const res = await fetch('/api/devices/0/command', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'clear_temp_history', params: { before: before } })
+    });
+    const data = await res.json().catch(function() { return {}; });
+    if (data.status !== 'accepted') {
+      showToast(data.message === 'Unknown command' ? 'Update the tap firmware first' : 'Command failed: ' + (data.message || 'Unknown'), 'error');
+      return;
+    }
+    // "accepted" only means queued: wait until the old readings are gone.
+    for (let i = 0; i < 8; i++) {
+      await new Promise(function(r) { setTimeout(r, 1000); });
+      const h = await fetch('/api/temperature/history?range=6h', { cache: 'no-store' })
+        .then(function(r) { return r.json(); }).catch(function() { return null; });
+      if (h && (!h.collectingSince || h.collectingSince >= before)) {
+        delete _hvSparkCache.temp;
+        if (dtActiveScreen === 'temperature') { dtRenderHistory(dtCurrentHistoryRange); dtRenderTemperaturePage(); }
+        const pill = document.querySelector('#tempOverlay .range-pill.active');
+        if (pill) mobLoadTempHistory(pill.dataset.mobRange);
+        showToast('Old temperature history cleared', 'success');
+        return;
+      }
+    }
+    showToast('The tap has not confirmed yet. Check the chart in a minute.', 'info');
+  } catch (e) { showToast('Failed to send command', 'error'); }
+}
+
 const _resetIcons = {
+  temphistory: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15 14"/></svg>',
   network:   '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>',
   smarttemp: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg>',
   factory:   '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>'
