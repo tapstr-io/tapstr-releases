@@ -1,7 +1,7 @@
 {
-  "version": "0.1.30",
-  "url": "https://tapstr-io.github.io/tapstr-releases/firmware/firmware-0.1.30.bin",
-  "sha256": "ab7a0ef61db40b60b5189e12c2b749ce8a79e1da85d3c07e16dc1bbe3fe30530",
-  "size": 4404944,
-  "released": "2026-11-20"
+  "version": "0.1.32",
+  "url": "https://tapstr-io.github.io/tapstr-releases/firmware/firmware-0.1.32.bin",
+  "sha256": "9a7cf18ca0a45236b0cc443388d48ae773f20da758e95b921f63a2080e33a594",
+  "size": 4419456,
+  "released": "2027-01-01"
 }
