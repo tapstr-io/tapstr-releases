@@ -1,4 +1,4 @@
-<!-- tapstr-ui-version: 1.22.30 -->
+<!-- tapstr-ui-version: 1.22.31 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -4819,8 +4819,8 @@ main {
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
               </button>
             </div>
-            <div class="target-temp-desc-d">SmartTemp maintains this target by learning your fridge's cooling cycles.</div>
-            <div class="learning-info-d">Learning cycles completed: <strong id="dt-learning-cycles">--</strong> <span id="dt-learning-suffix">· building cooling profile</span></div>
+            <div class="target-temp-desc-d">SmartTemp keeps your beer at this temperature. It learns how your fridge cools and switches off early so it doesn't overshoot.</div>
+            <div class="learning-info-d">Learning cycles completed: <strong id="dt-learning-cycles">--</strong> <span id="dt-learning-suffix">· still learning</span></div>
           </div>
           <div id="dt-threshold-panel" style="display:none">
             <div class="threshold-grid-d">
@@ -7513,6 +7513,29 @@ const HEALTH_TEXT = {
     steps: ['Check the sensor cable at both ends.', 'Restart the tap unit.', 'If it stays off, contact support.'],
     clears: 'a fresh reading arrives'
   },
+  // dir: 1 fridge sensor lost, 2 relay not answering, 3 running but not cooling
+  cooling_fault: {
+    title: 'Fridge control fault',     // cleared list: the log doesn't keep dir
+    byDir: {
+      1: { title: 'Lost the fridge temperature sensor',
+           why: 'It has stopped reporting, so the compressor is being held off. Beer will slowly warm up until it’s back.',
+           steps: ['Check the sensor cable at both ends.', 'Restart the master unit.',
+                   'If it stays off, contact support.'],
+           clears: 'the sensor reports again' },
+      2: { title: 'Can’t switch the fridge on or off',
+           why: 'The relay in the Device Hub isn’t answering, so the compressor could be stuck on or off.',
+           steps: ['Check the cable between the master unit and the Device Hub.',
+                   'Check the Device Hub has power.', 'Restart the master unit.'],
+           clears: 'the relay answers again' },
+      3: { title: 'The fridge is running but not getting colder',
+           why: 'The compressor has been switched on for over an hour and the air isn’t cooling.',
+           steps: ['Check the fridge is plugged in and its door is shut.',
+                   'If the fridge still has its own thermostat, set it to coldest so it can’t cut out first.',
+                   'Listen for the compressor. If it’s silent or only clicks, the fridge may need repair.',
+                   'Look for thick ice on the cold plate, and defrost it if so.'],
+           clears: 'the air starts cooling again' }
+    }
+  },
   freeze_risk: {
     title: 'Beer is close to freezing',
     why: 'At {temp} beer can freeze in the line and block the tap, or split the line.',
@@ -7660,7 +7683,8 @@ function hvHeroLine(tap) {
     case 'not_pouring':   return (top ? top.short : '') + ' · ' + fixes + (fixes === 1 ? ' fix' : ' fixes') + ' on the Fix tab';
     case 'pouring_badly':
     case 'needs_tweak':   return top ? top.short : '';
-    case 'check_sensor':  return 'No pressure reading, so we can’t judge the pour';
+    case 'check_sensor':  return top && top.id === 'cooling_fault' ? 'The fridge sensor has stopped reporting'
+                                                                    : 'No pressure reading, so we can’t judge the pour';
     case 'setup_needed':  return 'Add line and keg details for accurate advice';
     case 'checking': {
       const r = tap.readings || {};
@@ -7744,7 +7768,9 @@ function hvActionBtn(action, tap, primary) {
 }
 
 function hvDiagText(tap, d) {
-  const t = HEALTH_TEXT[d.id] || { title: d.short || d.id, why: '', steps: [], clears: '' };
+  let t = HEALTH_TEXT[d.id];
+  if (t && t.byDir) t = t.byDir[d.dir];
+  if (!t) t = { title: d.short || d.id, why: '', steps: [], clears: '' };
   const vals = Object.assign({}, d.values || {}, { _since: d.since });
   const ctx = hvCtx(tap, vals);
   const single = (d.values && d.values.n === 1) || healthTaps().length === 1;
@@ -11715,7 +11741,7 @@ async function dtRenderTemperaturePage() {
     set('dt-target-unit', unit);
     const cycles = data.learningCycles || 0;
     set('dt-learning-cycles', cycles);
-    set('dt-learning-suffix', cycles >= 10 ? '· steady-state confidence' : '· building cooling profile');
+    set('dt-learning-suffix', cycles >= 10 ? '· tuned to your fridge' : '· still learning');
 
     // Threshold values (start = upper, stop = lower)
     set('dt-thresh-start', data.upperThreshold != null ? data.upperThreshold.toFixed(1) : '--');
